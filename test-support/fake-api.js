@@ -17,7 +17,11 @@ const CLI = path.join(__dirname, '..', 'lib', 'index.js');
 const HANG = Symbol('hang');
 async function fakeApi(t, routes) {
 	const requests = [];
-	const counts = {};
+	const counts = new Map();
+	const handlers = Object.entries(routes).map(([route, answer]) => ({
+		route,
+		respond: typeof answer === 'function' ? answer : () => answer,
+	}));
 	const server = http.createServer((req, res) => {
 		const chunks = [];
 		req.on('data', (c) => chunks.push(c));
@@ -25,9 +29,11 @@ async function fakeApi(t, routes) {
 			const key = `${req.method} ${req.url}`;
 			const request = { key, headers: req.headers, body: Buffer.concat(chunks).toString('latin1') };
 			requests.push(request);
-			counts[key] = (counts[key] || 0) + 1;
-			let answer = routes[key];
-			if (typeof answer === 'function') answer = answer(request, counts[key]);
+			counts.set(key, (counts.get(key) || 0) + 1);
+			let answer;
+			for (const handler of handlers) {
+				if (handler.route === key) answer = handler.respond(request, counts.get(key));
+			}
 			if (answer === HANG) return;
 			if (answer === undefined) answer = { status: 404, raw: '{"error":"Nothing found"}' };
 			if (answer.raw !== undefined) {
@@ -45,7 +51,7 @@ async function fakeApi(t, routes) {
 	return {
 		url: `http://127.0.0.1:${server.address().port}`,
 		requests,
-		count: (key) => counts[key] || 0,
+		count: (key) => counts.get(key) || 0,
 	};
 }
 
