@@ -58,6 +58,25 @@ Once you've started this command, the tests will start to appear in the [Testing
 
 Please see the [TestingBot Cypress Documentation](https://testingbot.com/support/web-automate/cypress) for more documentation on how to use this CLI.
 
+### Options for CI
+
+| Option | |
+|---|---|
+| `--timeout <minutes>` | Stop the project and fail when it is not finished in time. Counts from the end of the upload and includes time in the queue. |
+| `--fail-fast` | Stop the other runs as soon as one fails. |
+| `--json` | Write the result to stdout as JSON. The log goes to stderr. |
+| `--json-file <path>` | Write the same JSON to a file. |
+| `--github-check` | Show the result as a check on the GitHub commit. Needs the TestingBot GitHub App on the repository. |
+| `--proxy <url>` | Send all traffic, including the tunnel's, through an HTTP(S) proxy. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` work too. |
+
+The exit code is 0 when all tests passed and 1 otherwise. `outcome` in the JSON tells test failures (`failed`) from technical problems and timeouts (`error`).
+
+In GitHub Actions and Azure Pipelines the results also appear on the job's summary page, with an error for each failed run. Set `TESTINGBOT_CI_SUMMARY=0` to turn this off.
+
+### Something does not work?
+
+`testingbot-cypress doctor` checks your config file, Cypress project, Java (for the tunnel), credentials and connection, without starting a test.
+
 ### Test reports
 
 `--reporter junit` writes `test-results.xml`, `--reporter json` writes `results.json`. Use `--reporter-options mochaFile=<path>` for another file name.

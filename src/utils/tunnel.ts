@@ -1,4 +1,5 @@
 import { IConfig } from './config';
+import { activeProxyFor } from './proxy';
 import testingbotTunnel from 'testingbot-tunnel-launcher';
 
 export default class Tunnel {
@@ -17,6 +18,7 @@ export default class Tunnel {
 					apiKey: this.config.auth.key,
 					apiSecret: this.config.auth.secret,
 				},
+				this.proxyOptions(),
 				this.config.tunnel_settings,
 			);
 
@@ -30,6 +32,22 @@ export default class Tunnel {
 				resolve(tunnel);
 			});
 		});
+	}
+
+	/** The tunnel is a separate (Java) process: hand it the CLI's proxy. */
+	private proxyOptions(): { proxy?: string; 'proxy-userpwd'?: string } {
+		const proxy = activeProxyFor('https://api.testingbot.com');
+		if (!proxy) {
+			return {};
+		}
+		const url = new URL(proxy);
+		const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+		return {
+			proxy: `${url.hostname}:${port}`,
+			...(url.username && {
+				'proxy-userpwd': `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`,
+			}),
+		};
 	}
 
 	public isActive(): boolean {

@@ -51,6 +51,16 @@ export interface IPollLimits {
 	runMs: number;
 }
 
+export interface IPollOptions {
+	/** Stop at the first failed run instead of waiting for the others. */
+	failFast?: boolean;
+	/** Give up at this time (--timeout). */
+	deadline?: number;
+}
+
+/** --fail-fast stopped the project: a test failure, not a technical one. */
+export class FailFastError extends Error {}
+
 const MINUTE = 60 * 1000;
 
 // Safety nets, a little above the server's own limits: it fails a run that
@@ -69,6 +79,9 @@ export default class Poller {
 	private runningSince = new Map<string, number>();
 	private linkShown = false;
 	private lastProgress = '';
+	/** The runs as last seen, also when check() rejects. */
+	public lastRuns: IRun[] = [];
+	public buildId: number | undefined;
 	private static readonly MAX_CONSECUTIVE_API_ERRORS = 30;
 	// Runs are created asynchronously after the upload; if none appear within
 	// this many polls, TestingBot did not start anything for the project.
@@ -126,7 +139,11 @@ export default class Poller {
 		return parts.length > 0 ? parts.join(' ') : 'run';
 	}
 
-	public async check(id: number, spinner: ora.Ora): Promise<IPollResponse> {
+	public async check(
+		id: number,
+		spinner: ora.Ora,
+		options: IPollOptions = {},
+	): Promise<IPollResponse> {
 		this.runner.onReady();
 		const startedAt = Date.now();
 		let apiErrors = 0;
@@ -134,6 +151,12 @@ export default class Poller {
 
 		for (;;) {
 			await sleep(this.pollIntervalMs);
+
+			// Before the request, so an API that is down does not postpone it.
+			if (options.deadline !== undefined && Date.now() >= options.deadline) {
+				spinner.fail('Cypress Project did not finish in time');
+				throw new Error('The project did not finish within --timeout.');
+			}
 
 			let response: IPollResponse;
 			try {
@@ -166,6 +189,9 @@ export default class Poller {
 				continue;
 			}
 
+			this.lastRuns = response.runs;
+			this.buildId = response.build_id;
+
 			const outcome = Poller.failure(response);
 			if (outcome.failed) {
 				spinner.fail('Cypress Project failed on TestingBot');
@@ -183,6 +209,16 @@ export default class Poller {
 					spinner.fail(message);
 				}
 				return response;
+			}
+
+			const failed = response.runs.find(
+				(run) => run.status === IStatus.DONE && !run.success,
+			);
+			if (options.failFast && failed) {
+				spinner.fail('Cypress Project failed on TestingBot');
+				throw new FailFastError(
+					`${Poller.describe(failed)} failed, stopping the other runs (--fail-fast).`,
+				);
 			}
 
 			this.checkLimits(response, startedAt);
