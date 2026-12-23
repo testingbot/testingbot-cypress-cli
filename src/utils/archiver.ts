@@ -8,9 +8,11 @@ import { IConfig } from './config';
 
 export default class Archiver {
 	private config: IConfig;
+	private configFile: string | undefined;
 
-	constructor(config: IConfig) {
+	constructor(config: IConfig, configFile?: string) {
 		this.config = config;
+		this.configFile = configFile;
 	}
 
 	public async start(): Promise<string> {
@@ -113,6 +115,27 @@ export default class Archiver {
 					'cfr',
 					'ico',
 					'html',
+					'htm',
+					'css',
+					'scss',
+					'sass',
+					'less',
+					'svg',
+					'webp',
+					'avif',
+					'woff',
+					'woff2',
+					'ttf',
+					'otf',
+					'vue',
+					'svelte',
+					'mts',
+					'cts',
+					'graphql',
+					'gql',
+					'md',
+					'mdx',
+					'webm',
 				];
 
 				let ignoredPaths = [
@@ -125,7 +148,17 @@ export default class Archiver {
 					'.vscode/**',
 					'.npm/**',
 					'.yarn/**',
+					// Never the TestingBot credentials or the repository's internals.
+					'**/testingbot.json',
+					'**/.git/**',
+					// Output of earlier local runs.
+					'cypress/videos/**',
+					'cypress/screenshots/**',
 				];
+				const configPattern = this.configFilePattern();
+				if (configPattern) {
+					ignoredPaths.push(configPattern);
+				}
 
 				if (
 					this.config.run_settings.exclude &&
@@ -173,5 +206,35 @@ export default class Archiver {
 				reject(e);
 			}
 		});
+	}
+
+	/**
+	 * The config file can have any name (--config-file) and holds the account's
+	 * key and secret. Returns the pattern that keeps it out of the archive when
+	 * it is inside the project.
+	 */
+	private configFilePattern(): string | undefined {
+		if (!this.configFile) {
+			return undefined;
+		}
+		const real = (file: string): string => {
+			try {
+				return fs.realpathSync(file);
+			} catch {
+				return path.resolve(file);
+			}
+		};
+		const relative = path.relative(
+			real(this.config.run_settings.cypress_project_dir || '.'),
+			real(this.configFile),
+		);
+		if (relative.startsWith('..') || path.isAbsolute(relative)) {
+			return undefined;
+		}
+		// '?' for the characters that have a meaning in a glob.
+		return relative
+			.split(path.sep)
+			.join('/')
+			.replace(/[[\]{}()*!+@]/g, '?');
 	}
 }

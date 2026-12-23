@@ -50,11 +50,18 @@ To start the tests, please run:
 $ testingbot-cypress run
 ```
 
+The project folder is uploaded without `node_modules`, `.git`, `testingbot.json` (or the file you pass with `--config-file`), and the `cypress/videos` and `cypress/screenshots` folders. Use `run_settings.exclude` to leave out more, for example `["**/.env"]`.
+
 Once you've started this command, the tests will start to appear in the [TestingBot Dashboard](https://testingbot.com/members).
 
 ## Documentation
 
 Please see the [TestingBot Cypress Documentation](https://testingbot.com/support/web-automate/cypress) for more documentation on how to use this CLI.
+
+### Test reports
+
+`--reporter junit` writes `test-results.xml`, `--reporter json` writes `results.json`. Use `--reporter-options mochaFile=<path>` for another file name.
+If TestingBot has no results per test for a project, the JUnit report contains one test per run instead.
 
 ### Environment variables
 

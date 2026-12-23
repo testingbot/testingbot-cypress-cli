@@ -1,6 +1,8 @@
 import { apiRequest } from './api';
 import { IConfig } from './config';
-import JUnitFormatter from './formatters/junit';
+import JUnitFormatter, { IReportData } from './formatters/junit';
+import { IRun } from './poller';
+import log from '../log';
 import fs from 'fs';
 const fsPromises = fs.promises;
 
@@ -63,12 +65,70 @@ export default class Reporter {
 		return parsedOptions;
 	}
 
-	public async format(formatType: IFormatType): Promise<any> {
-		const reportData = await this.getReport();
+	/**
+	 * `report` is a JSON object, or the same as a string from older versions of
+	 * the API.
+	 */
+	private static parseReport(report: any): any {
+		const parsed = typeof report === 'string' ? JSON.parse(report) : report;
+		return parsed && typeof parsed === 'object' ? parsed : {};
+	}
+
+	/** One test per run, for projects that have no test-level report. */
+	private static resultsFromRuns(runs: IRun[]): IReportData {
+		return {
+			results: [
+				{
+					title: 'Cypress runs',
+					tests: runs.map((run) => {
+						const caps = run.capabilities || {};
+						const browser = [caps.browserName, caps.version, caps.platform]
+							.filter(Boolean)
+							.join(' ');
+						const specs = Array.isArray(caps.cypressSpecs)
+							? caps.cypressSpecs.join(', ')
+							: '';
+						return {
+							fullTitle: [browser || 'run', specs].filter(Boolean).join(': '),
+							pass: run.success,
+							fail: !run.success,
+							err: run.success
+								? {}
+								: {
+										message: `Cypress run failed${
+											run.test
+												? `: https://testingbot.com/members/tests/${run.test.sessionId}`
+												: ''
+										}`,
+									},
+						};
+					}),
+				},
+			],
+		};
+	}
+
+	public async format(
+		formatType: IFormatType,
+		runs: IRun[] = [],
+	): Promise<void> {
+		const report = Reporter.parseReport((await this.getReport()).report);
+		const hasResults =
+			Array.isArray(report.results) && report.results.length > 0;
 
 		if (formatType === IFormatType.JUNIT) {
-			const junitFormatter = new JUnitFormatter(reportData, this.reportOptions);
-			return junitFormatter.format();
+			// Without test results, a report on the runs beats an empty one, which
+			// CI systems show as nothing having failed.
+			if (!hasResults) {
+				log.warn(
+					'TestingBot has no test-level results for this project, the report lists the runs instead.',
+				);
+			}
+			await new JUnitFormatter(
+				hasResults ? report : Reporter.resultsFromRuns(runs),
+				this.reportOptions,
+			).format();
+			return;
 		}
 
 		// default: save as json
@@ -77,7 +137,7 @@ export default class Reporter {
 			outputFileName = this.reportOptions.mochaFile;
 		}
 
-		await fsPromises.writeFile(outputFileName, reportData.report);
+		await fsPromises.writeFile(outputFileName, JSON.stringify(report));
 	}
 
 	public async getReport(): Promise<IReport> {

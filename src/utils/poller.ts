@@ -1,4 +1,5 @@
-import { apiRequest } from './api';
+import { setTimeout as sleep } from 'timers/promises';
+import { ApiError, apiRequest } from './api';
 import { IConfig } from './config';
 import log from '../log';
 import ora from 'ora';
@@ -43,29 +44,46 @@ export interface IOutcome {
 	reason?: string;
 }
 
+export interface IPollLimits {
+	/** How long runs may wait for a free parallel slot. */
+	queueMs: number;
+	/** How long a single run may take once it has started. */
+	runMs: number;
+}
+
+const MINUTE = 60 * 1000;
+
+// Safety nets, a little above the server's own limits: it fails a run that
+// waited 6 hours for a slot, and ends a session after 3500 seconds. Giving up
+// earlier would stop runs that are still going to finish.
+const DEFAULT_LIMITS: IPollLimits = {
+	queueMs: 6 * 60 * MINUTE + 15 * MINUTE,
+	runMs: 65 * MINUTE,
+};
+
 export default class Poller {
 	private config: IConfig;
-	private retryNumber = 0;
-	private apiErrors = 0;
-	private intervalId: NodeJS.Timeout | undefined;
-	private static readonly MAX_RETRIES_WAITING = 180;
-	private static readonly MAX_RETRIES_READY = 900;
-	private static readonly MAX_CONSECUTIVE_API_ERRORS = 5;
-	// Runs are created asynchronously after the upload; if none appear within
-	// this many polls, TestingBot did not start anything for the project.
-	private static readonly MAX_RETRIES_NO_RUNS = 30;
-	private initSuccess = false;
 	private runner: Pick<RunProject, 'onReady'>;
 	private pollIntervalMs: number;
+	private limits: IPollLimits;
+	private runningSince = new Map<string, number>();
+	private linkShown = false;
+	private lastProgress = '';
+	private static readonly MAX_CONSECUTIVE_API_ERRORS = 30;
+	// Runs are created asynchronously after the upload; if none appear within
+	// this many polls, TestingBot did not start anything for the project.
+	private static readonly MAX_POLLS_WITHOUT_RUNS = 30;
 
 	constructor(
 		config: IConfig,
 		runner: Pick<RunProject, 'onReady'>,
 		pollIntervalMs = 2000,
+		limits: IPollLimits = DEFAULT_LIMITS,
 	) {
 		this.config = config;
 		this.runner = runner;
 		this.pollIntervalMs = pollIntervalMs;
+		this.limits = limits;
 	}
 
 	/**
@@ -108,108 +126,129 @@ export default class Poller {
 		return parts.length > 0 ? parts.join(' ') : 'run';
 	}
 
-	private stop(): void {
-		if (this.intervalId) {
-			clearInterval(this.intervalId);
-			this.intervalId = undefined;
+	public async check(id: number, spinner: ora.Ora): Promise<IPollResponse> {
+		this.runner.onReady();
+		const startedAt = Date.now();
+		let apiErrors = 0;
+		let pollsWithoutRuns = 0;
+
+		for (;;) {
+			await sleep(this.pollIntervalMs);
+
+			let response: IPollResponse;
+			try {
+				response = await this.getApiResponse(id);
+				apiErrors = 0;
+			} catch (err: any) {
+				apiErrors += 1;
+				if (
+					!Poller.isTemporary(err) ||
+					apiErrors >= Poller.MAX_CONSECUTIVE_API_ERRORS
+				) {
+					spinner.fail('Could not retrieve the Cypress Project status');
+					throw new Error(`TestingBot API error: ${err.message}`, {
+						cause: err,
+					});
+				}
+				continue;
+			}
+
+			if (!response.runs || response.runs.length === 0) {
+				// An empty list used to count as DONE, and every() over it as
+				// success: a project that never ran reported a green build.
+				pollsWithoutRuns += 1;
+				if (pollsWithoutRuns > Poller.MAX_POLLS_WITHOUT_RUNS) {
+					spinner.fail('Cypress Project did not start on TestingBot');
+					throw new Error(
+						'TestingBot did not create any runs for this project. Check the browsers and run_settings in testingbot.json.',
+					);
+				}
+				continue;
+			}
+
+			const outcome = Poller.failure(response);
+			if (outcome.failed) {
+				spinner.fail('Cypress Project failed on TestingBot');
+				throw new Error(outcome.reason);
+			}
+
+			this.showProgress(response);
+
+			if (response.runs.every((run) => run.status === IStatus.DONE)) {
+				response.success = this.isSuccess(response);
+				const message = 'Cypress Project has finished running on TestingBot';
+				if (response.success) {
+					spinner.succeed(message);
+				} else {
+					spinner.fail(message);
+				}
+				return response;
+			}
+
+			this.checkLimits(response, startedAt);
 		}
 	}
 
-	public async check(id: number, spinner: ora.Ora): Promise<IPollResponse> {
-		this.runner.onReady();
-		return new Promise((resolve, reject) => {
-			this.intervalId = setInterval(async () => {
-				let response: IPollResponse;
-				try {
-					response = await this.getApiResponse(id);
-					this.apiErrors = 0;
-				} catch (err: any) {
-					// An exception thrown inside this async callback used to become an
-					// unhandled rejection; give up after a few in a row instead.
-					this.apiErrors += 1;
-					if (this.apiErrors >= Poller.MAX_CONSECUTIVE_API_ERRORS) {
-						this.stop();
-						spinner.fail('Could not retrieve the Cypress Project status');
-						return reject(
-							new Error(
-								`TestingBot API error: ${
-									(err && (err.message || err.error)) || JSON.stringify(err)
-								}`,
-							),
-						);
-					}
-					return;
-				}
+	/** Client errors (bad credentials, unknown project) do not go away. */
+	private static isTemporary(err: any): boolean {
+		const status = err instanceof ApiError ? err.status : undefined;
+		return (
+			status === undefined ||
+			status < 400 ||
+			status >= 500 ||
+			status === 408 ||
+			status === 429
+		);
+	}
 
-				if (!response.runs || response.runs.length === 0) {
-					// An empty list used to count as DONE, and every() over it as
-					// success: a project that never ran reported a green build.
-					if (this.retryNumber >= Poller.MAX_RETRIES_NO_RUNS) {
-						this.stop();
-						spinner.fail('Cypress Project did not start on TestingBot');
-						return reject(
-							new Error(
-								'TestingBot did not create any runs for this project. Check the browsers and run_settings in testingbot.json.',
-							),
-						);
-					}
-					this.retryNumber += 1;
-					return;
-				}
-
-				const outcome = Poller.failure(response);
-				if (outcome.failed) {
-					this.stop();
-					spinner.fail('Cypress Project failed on TestingBot');
-					return reject(new Error(outcome.reason));
-				}
-
-				const status = this.getStatus(response);
-
-				if (status === IStatus.DONE) {
-					response.success = this.isSuccess(response);
-					if (response.success) {
-						spinner.succeed(
-							'Cypress Project has finished running on TestingBot',
-						);
-					} else {
-						spinner.fail('Cypress Project has finished running on TestingBot');
-					}
-
-					this.stop();
-					return resolve(response);
-				}
-
-				if (
-					status === IStatus.WAITING &&
-					this.retryNumber > Poller.MAX_RETRIES_WAITING
-				) {
-					this.stop();
-					return reject(
-						new Error(
-							`Waited too long to retrieve information, please try again later.`,
-						),
-					);
-				} else if (
-					status === IStatus.READY &&
-					this.retryNumber > Poller.MAX_RETRIES_READY
-				) {
-					this.stop();
-					return reject(
-						new Error(
-							`This project has been running for over 30 minutes, stopping now.`,
-						),
-					);
-				} else if (status === IStatus.READY && !this.initSuccess) {
-					this.initSuccess = true;
-					if (response.build_id) {
-						log.info(`Cypress Job started.
+	/** The build link once, and a line whenever runs start or finish. */
+	private showProgress(response: IPollResponse): void {
+		if (response.build_id && !this.linkShown) {
+			this.linkShown = true;
+			log.info(`Cypress Job started.
 View results on https://testingbot.com/members/builds/${response.build_id}`);
-					}
-				}
+		}
 
-				this.retryNumber += 1;
-			}, this.pollIntervalMs);
+		if (response.runs.length < 2) {
+			return;
+		}
+		const count = (status: IStatus): number =>
+			response.runs.filter((run) => run.status === status).length;
+		const progress = `Runs: ${count(IStatus.DONE)} finished, ${count(
+			IStatus.READY,
+		)} running, ${count(IStatus.WAITING)} queued`;
+		if (progress !== this.lastProgress) {
+			this.lastProgress = progress;
+			log.info(progress);
+		}
+	}
+
+	private checkLimits(response: IPollResponse, startedAt: number): void {
+		const now = Date.now();
+		response.runs.forEach((run, index) => {
+			if (run.status === IStatus.WAITING) {
+				if (now - startedAt > this.limits.queueMs) {
+					throw new Error(
+						`${Poller.describe(run)}: no parallel slot became free, giving up.`,
+					);
+				}
+				return;
+			}
+			if (run.status !== IStatus.READY) {
+				return;
+			}
+			// Per run: with more runs than parallel slots they start one after the
+			// other, so the project as a whole can take much longer.
+			const key = run.test?.sessionId || `run-${index}`;
+			const since = this.runningSince.get(key) ?? now;
+			this.runningSince.set(key, since);
+			if (now - since > this.limits.runMs) {
+				throw new Error(
+					`${Poller.describe(run)}: still running after ${Math.round(
+						this.limits.runMs / MINUTE,
+					)} minutes, giving up.`,
+				);
+			}
 		});
 	}
 
@@ -218,23 +257,6 @@ View results on https://testingbot.com/members/builds/${response.build_id}`);
 			response.runs.length > 0 &&
 			response.runs.every((testRun) => testRun.success)
 		);
-	}
-
-	private getStatus(response: IPollResponse): IStatus {
-		let status = IStatus.DONE;
-
-		for (let i = 0; i < response.runs.length; i++) {
-			const testRun = response.runs[i];
-			if (testRun.status === IStatus.DONE) {
-				continue;
-			} else if (testRun.status === IStatus.WAITING) {
-				// whenever one is waiting, the whole batch is waiting
-				return IStatus.WAITING;
-			}
-			status = testRun.status;
-		}
-
-		return status;
 	}
 
 	protected async getApiResponse(id: number): Promise<IPollResponse> {

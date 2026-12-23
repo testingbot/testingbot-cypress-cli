@@ -129,13 +129,26 @@ export default class RunProject {
 	}
 
 	private realTimeMessage(message: string): void {
-		const data: ISocketData = JSON.parse(message);
-		log.info(data.payload);
+		const data = this.parseSocketData(message);
+		if (data) {
+			log.info(data.payload);
+		}
 	}
 
 	private realTimeError(message: string): void {
-		const data: ISocketData = JSON.parse(message);
-		log.error(chalk.white.bgRed.bold(data.payload));
+		const data = this.parseSocketData(message);
+		if (data) {
+			log.error(chalk.white.bgRed.bold(data.payload));
+		}
+	}
+
+	/** Live output is a convenience: a malformed message must not end the run. */
+	private parseSocketData(message: string): ISocketData | undefined {
+		try {
+			return JSON.parse(message);
+		} catch {
+			return undefined;
+		}
 	}
 
 	private parseSuccess(runs: IRun[]): boolean {
@@ -153,7 +166,7 @@ export default class RunProject {
 			if (this.argv.group) {
 				this.config.run_settings.build_name = this.argv.group;
 			}
-			if (this.argv.headless) {
+			if (this.argv.headless !== undefined) {
 				this.config.run_settings.headless = this.argv.headless;
 			}
 			if (this.argv.parallel) {
@@ -198,7 +211,10 @@ export default class RunProject {
 
 		this.applyArgsToConfig();
 
-		this.archiver = new Archiver(this.config);
+		this.archiver = new Archiver(
+			this.config,
+			this.configFilePath || 'testingbot.json',
+		);
 		this.uploader = new Uploader(this.config);
 		this.poller = new Poller(this.config, this);
 		this.tunnel = new Tunnel(this.config);
@@ -238,6 +254,7 @@ export default class RunProject {
 		}
 
 		let success = false;
+		let runs: IRun[] = [];
 
 		try {
 			const response = await this.uploader.start(zipFile);
@@ -245,6 +262,7 @@ export default class RunProject {
 			uploadSpinner.succeed('Cypress Project is now running on TestingBot');
 
 			const poller = await this.poller.check(response.id, uploadSpinner);
+			runs = poller.runs;
 			const testCases = this.parseTestCases(poller.runs);
 			success = this.parseSuccess(poller.runs);
 
@@ -267,8 +285,21 @@ export default class RunProject {
 				await this.tunnel.stop();
 			}
 			if (this.argv.r && this.projectId) {
-				const reporter = new Reporter(this.config, this.projectId, this.argv.o);
-				await reporter.format(this.argv.r as IFormatType);
+				try {
+					const reporter = new Reporter(
+						this.config,
+						this.projectId,
+						this.argv.o,
+					);
+					await reporter.format(this.argv.r as IFormatType, runs);
+				} catch (err: any) {
+					// The tests decide the exit code, not the report.
+					log.error(
+						chalk.white.bgRed.bold(
+							`Could not save the ${this.argv.r} report: ${err.message}`,
+						),
+					);
+				}
 			}
 
 			process.exit(success === true ? 0 : 1);
