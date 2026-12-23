@@ -77,7 +77,10 @@ export default class Uploader {
 					sendImmediately: true,
 				},
 				formData: {
-					file: fs.createReadStream(zipFile),
+					file: {
+						value: fs.createReadStream(zipFile),
+						options: { filename: 'upload.zip' },
+					},
 					capabilities: JSON.stringify(capabilities),
 					settings: JSON.stringify(runSettings),
 				},
