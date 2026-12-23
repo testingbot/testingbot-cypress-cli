@@ -1,5 +1,5 @@
 import { IConfig } from './config';
-const testingbotTunnel = require('testingbot-tunnel-launcher');
+import testingbotTunnel from 'testingbot-tunnel-launcher';
 
 export default class Tunnel {
 	private tunnel: any = null;

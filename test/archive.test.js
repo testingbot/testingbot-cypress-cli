@@ -8,12 +8,6 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
-// Send the uploader's requests to a local server instead of the API.
-let apiUrl;
-const requestPath = require.resolve('request');
-const realRequest = require(requestPath);
-require.cache[requestPath].exports = (options, cb) => realRequest({ ...options, uri: apiUrl }, cb);
-
 const Archiver = require('../lib/utils/archiver').default;
 const Uploader = require('../lib/utils/uploader').default;
 
@@ -44,8 +38,12 @@ test('concurrent runs each archive and upload their own project', async (t) => {
 		});
 	});
 	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-	t.after(() => server.close());
-	apiUrl = `http://127.0.0.1:${server.address().port}/`;
+	t.after(() => {
+		server.closeAllConnections();
+		server.close();
+	});
+	process.env.TESTINGBOT_API_URL = `http://127.0.0.1:${server.address().port}`;
+	t.after(() => delete process.env.TESTINGBOT_API_URL);
 
 	const configs = [project(t, 'first'), project(t, 'second')];
 	const zips = await Promise.all(configs.map((c) => new Archiver(c).start()));

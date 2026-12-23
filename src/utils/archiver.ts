@@ -1,4 +1,4 @@
-import archiver, { ArchiverError } from 'archiver';
+import { ArchiverError, ZipArchive } from 'archiver';
 import { randomBytes } from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -38,7 +38,7 @@ export default class Archiver {
 						}
 					});
 				});
-				const archive = archiver('zip', {
+				const archive = new ZipArchive({
 					zlib: { level: 9 },
 				});
 
@@ -112,7 +112,7 @@ export default class Archiver {
 					'pfx',
 					'cfr',
 					'ico',
-					'html'
+					'html',
 				];
 
 				let ignoredPaths = [
@@ -140,7 +140,7 @@ export default class Archiver {
 						matchBase: true,
 						ignore: ignoredPaths,
 						dot: true,
-						nocase: true
+						nocase: true,
 					});
 				});
 

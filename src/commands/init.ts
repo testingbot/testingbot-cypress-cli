@@ -27,7 +27,9 @@ export default class InitProject {
 		try {
 			const dirStat = await fsPromises.stat(this.path);
 			dirExists = dirStat.isDirectory();
-		} catch (e) {}
+		} catch {
+			// reported below
+		}
 
 		if (!dirExists) {
 			log.error(`Directory ${this.path} does not exist`);

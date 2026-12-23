@@ -1,0 +1,26 @@
+name: Publish to npm
+
+# Uses npm trusted publishing (OIDC): no token is stored here. The package's
+# settings on npmjs.com must list this repository and publish.yml as a trusted
+# publisher.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm test
+      - run: npm publish --provenance --access public
