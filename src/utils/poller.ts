@@ -1,4 +1,4 @@
-import request from 'request';
+import { apiRequest } from './api';
 import { IConfig } from './config';
 import log from '../log';
 import ora from 'ora';
@@ -238,33 +238,9 @@ View results on https://testingbot.com/members/builds/${response.build_id}`);
 	}
 
 	protected async getApiResponse(id: number): Promise<IPollResponse> {
-		return new Promise((resolve, reject) => {
-			const requestOptions = {
-				method: 'GET',
-				uri: `https://api.testingbot.com/v1/cypress/${id}`,
-				auth: {
-					user: this.config.auth.key,
-					pass: this.config.auth.secret,
-					sendImmediately: true,
-				},
-			};
-
-			request(requestOptions, (error, response) => {
-				if (error) {
-					return reject(error);
-				}
-				let responseBody: IPollResponse;
-				if (response.body && typeof response.body === 'string') {
-					response.body = JSON.parse(response.body) as IPollResponse;
-				}
-				if (response.statusCode.toString().substring(0, 1) === '2') {
-					responseBody = response.body;
-				} else {
-					return reject(response.body);
-				}
-
-				resolve(responseBody);
-			});
+		return apiRequest<IPollResponse>(this.config, {
+			method: 'GET',
+			path: `/cypress/${id}`,
 		});
 	}
 }

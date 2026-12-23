@@ -91,7 +91,7 @@ export default {
 				if (!projectDirExists) {
 					throw new Error();
 				}
-			} catch (e) {
+			} catch {
 				errors.push(
 					`The supplied cypress_project_dir in testingbot.json is not a directory: ${config.run_settings.cypress_project_dir}`,
 				);

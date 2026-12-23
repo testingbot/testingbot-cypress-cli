@@ -1,5 +1,4 @@
-import request from 'request';
-import os from 'os';
+import { apiRequest } from './api';
 import { IConfig } from './config';
 import JUnitFormatter from './formatters/junit';
 import fs from 'fs';
@@ -82,38 +81,9 @@ export default class Reporter {
 	}
 
 	public async getReport(): Promise<IReport> {
-		return new Promise((resolve, reject) => {
-			const requestOptions = {
-				method: 'GET',
-				uri: `https://api.testingbot.com/v1/cypress/${this.projectId}/report`,
-				auth: {
-					user: this.config.auth.key,
-					pass: this.config.auth.secret,
-					sendImmediately: true,
-				},
-				headers: {
-					'User-Agent': `TB-Cypress-CLI (${os.arch()}/${os.platform()}/${os.release()})`,
-				},
-			};
-
-			request(requestOptions, function (error, response) {
-				if (error) {
-					return reject(error);
-				}
-				let responseBody: IReport = { success: false, report: {} };
-				if (response) {
-					if (response.body && typeof response.body === 'string') {
-						response.body = JSON.parse(response.body) as IReport;
-					}
-					if (response.statusCode.toString().substring(0, 1) === '2') {
-						responseBody = response.body;
-					} else {
-						return reject(response.body);
-					}
-				}
-
-				resolve(responseBody);
-			});
+		return apiRequest<IReport>(this.config, {
+			method: 'GET',
+			path: `/cypress/${this.projectId}/report`,
 		});
 	}
 }

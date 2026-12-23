@@ -15,7 +15,7 @@ To get started, simply install the CLI and configure it to use your Cypress proj
 
 ### Install the CLI
 
-You can easily install the CLI via `npm` or `yarn`:
+The CLI needs Node.js 20.19 or higher (or 22.12 and higher). You can install it via `npm` or `yarn`:
 
 ```bash
 $ npm install -g testingbot-cypress-cli

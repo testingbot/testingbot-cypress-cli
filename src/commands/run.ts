@@ -1,5 +1,4 @@
 import log from '../log';
-import request from 'request';
 import Archiver from '../utils/archiver';
 import Uploader from '../utils/uploader';
 import Poller, { IRun, ITest } from '../utils/poller';
@@ -7,7 +6,8 @@ import Config, { IConfig } from '../utils/config';
 import Tunnel from '../utils/tunnel';
 import ora from 'ora';
 import chalk from 'chalk';
-import io from 'socket.io-client';
+import { io } from 'socket.io-client';
+import { apiRequest } from '../utils/api';
 import Reporter, { IFormatType } from '../utils/reporter';
 
 interface Arguments {
@@ -87,25 +87,12 @@ export default class RunProject {
 			return false;
 		}
 
-		return new Promise((resolve, reject) => {
-			const requestOptions = {
-				method: 'POST',
-				uri: `https://api.testingbot.com/v1/cypress/${this.projectId}/stop_project`,
-				auth: {
-					user: this.config ? this.config.auth.key : '',
-					pass: this.config ? this.config.auth.secret : '',
-					sendImmediately: true,
-				},
-			};
-
-			request(requestOptions, (error) => {
-				if (error) {
-					return reject(error);
-				}
-
-				resolve(true);
-			});
+		await apiRequest(this.config, {
+			method: 'POST',
+			path: `/cypress/${this.projectId}/stop_project`,
+			timeoutMs: 10_000,
 		});
+		return true;
 	}
 
 	public errorHandler(err: Error): void {
@@ -120,7 +107,7 @@ export default class RunProject {
 
 	public onReady(): void {
 		if (this.config && this.config.run_settings.realTimeLogs) {
-			const realTime = io.connect('https://hub.testingbot.com:3031');
+			const realTime = io('https://hub.testingbot.com:3031');
 			realTime.emit('join', `cypress_${this.projectId}`);
 			realTime.on('cypress_data', this.realTimeMessage.bind(this));
 			realTime.on('cypress_error', this.realTimeError.bind(this));
