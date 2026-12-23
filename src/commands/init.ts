@@ -8,20 +8,21 @@ const fsPromises = fs.promises;
 interface Arguments {
 	[x: string]: unknown;
 	p: string | boolean;
+	force?: boolean;
 }
 
 export default class InitProject {
 	private path = '.';
+	private force: boolean;
 
 	constructor(argv: Arguments) {
 		if (argv.p) {
 			this.path = argv.p as string;
 		}
-
-		this.generate();
+		this.force = !!argv.force;
 	}
 
-	private async generate(): Promise<void> {
+	public async start(): Promise<void> {
 		let dirExists = false;
 
 		try {
@@ -33,12 +34,25 @@ export default class InitProject {
 
 		if (!dirExists) {
 			log.error(`Directory ${this.path} does not exist`);
+			process.exitCode = 1;
 			return;
 		}
 
-		await fsPromises.writeFile(
-			path.join(this.path, `testingbot.json`),
-			config(),
-		);
+		const file = path.join(this.path, `testingbot.json`);
+		try {
+			// 'wx' fails when the file exists: it holds the user's credentials.
+			await fsPromises.writeFile(file, config(), {
+				flag: this.force ? 'w' : 'wx',
+			});
+		} catch (err: any) {
+			log.error(
+				err.code === 'EEXIST'
+					? `${file} already exists. Use --force to overwrite it.`
+					: `Could not write ${file}: ${err.message}`,
+			);
+			process.exitCode = 1;
+			return;
+		}
+		log.info(`Created ${file}`);
 	}
 }

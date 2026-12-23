@@ -29,7 +29,7 @@ interface IRunSettings {
 	exclude: string[];
 	realTimeLogs: boolean;
 	parallel: number;
-	headless: boolean;
+	headless?: boolean;
 	cypressEnv: string[];
 	cypressSpecs: string;
 	cypressVersion: string;
@@ -42,45 +42,56 @@ export interface IConfig {
 	tunnel_settings: any;
 }
 
+const isUnset = (value: string): boolean =>
+	value === '' || /^<Your TestingBot (key|secret)>$/.test(value);
+
 export default {
 	async getConfig(configFilePath: string): Promise<IConfig> {
 		const configString = await fsPromises.readFile(configFilePath);
 		const configObject: IConfig = JSON.parse(configString.toString());
 
 		if (
-			configObject.auth.key === '' ||
-			configObject.auth.key === '<Your TestingBot key>'
+			!configObject ||
+			typeof configObject !== 'object' ||
+			Array.isArray(configObject)
 		) {
-			if (process.env.TESTINGBOT_KEY) {
-				configObject.auth.key = process.env.TESTINGBOT_KEY;
-			}
+			throw new Error('it should contain a JSON object');
 		}
-		if (
-			configObject.auth.secret === '' ||
-			configObject.auth.secret === '<Your TestingBot secret>'
-		) {
-			if (process.env.TESTINGBOT_SECRET) {
-				configObject.auth.secret = process.env.TESTINGBOT_SECRET;
-			}
+
+		// A missing section is reported by validate(), or filled in from the
+		// environment, instead of crashing on the first property read.
+		configObject.auth = {
+			key: configObject.auth?.key || '',
+			secret: configObject.auth?.secret || '',
+		};
+		if (isUnset(configObject.auth.key)) {
+			configObject.auth.key = process.env.TESTINGBOT_KEY || '';
 		}
+		if (isUnset(configObject.auth.secret)) {
+			configObject.auth.secret = process.env.TESTINGBOT_SECRET || '';
+		}
+		configObject.run_settings = configObject.run_settings || {};
+		configObject.run_settings.local_ports =
+			configObject.run_settings.local_ports || [];
 
 		return configObject;
 	},
 
 	validate(config: IConfig): string[] {
 		const errors: string[] = [];
-		if (config.auth.key === '' || config.auth.key === '<Your TestingBot key>') {
+		if (isUnset(config.auth.key)) {
 			errors.push(
 				`Please add a valid TestingBot key in the testingbot.json file`,
 			);
 		}
-		if (
-			config.auth.secret === '' ||
-			config.auth.secret === '<Your TestingBot secret>'
-		) {
+		if (isUnset(config.auth.secret)) {
 			errors.push(
-				`Please add a valid TestingBot scret in the testingbot.json file`,
+				`Please add a valid TestingBot secret in the testingbot.json file`,
 			);
+		}
+
+		if (!Array.isArray(config.browsers) || config.browsers.length === 0) {
+			errors.push(`Please add at least one browser to 'browsers'`);
 		}
 
 		if (config.run_settings.cypress_project_dir) {

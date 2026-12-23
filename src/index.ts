@@ -9,10 +9,9 @@ process.removeAllListeners('warning');
 void yargs(process.argv.slice(2))
 	.usage('usage: $0 <command>')
 	.alias('v', 'version')
-	.describe('v', '1.0')
 	.command(
 		'init',
-		'more info',
+		'Create a testingbot.json config file',
 		(yargs) =>
 			yargs
 				.usage('usage: $0 init [options]')
@@ -24,16 +23,19 @@ void yargs(process.argv.slice(2))
 							'The path where we need to initialize the Cypress+TestingBot config file',
 						type: 'string',
 					},
+					force: {
+						default: false,
+						description: 'Overwrite an existing testingbot.json',
+						type: 'boolean',
+					},
 				})
 				.help('help')
 				.wrap(null),
-		(argv) => {
-			new InitProject(argv);
-		},
+		(argv) => new InitProject(argv).start(),
 	)
 	.command(
 		'run',
-		'more info',
+		'Run your Cypress tests on TestingBot',
 		(yargs) =>
 			yargs
 				.usage('usage: $0 run [options]')
@@ -52,12 +54,12 @@ void yargs(process.argv.slice(2))
 						nargs: 1,
 					},
 					headless: {
-						default: false,
+						default: undefined,
 						description: 'Run tests in headless mode on TestingBot (no UI)',
 						type: 'boolean',
 					},
 					parallel: {
-						default: 1,
+						default: undefined,
 						description: 'Run tests in parallel on TestingBot',
 						type: 'number',
 					},
