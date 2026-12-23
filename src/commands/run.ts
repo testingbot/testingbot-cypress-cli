@@ -1,6 +1,6 @@
 import log, { logToStderr } from '../log';
 import Archiver from '../utils/archiver';
-import Uploader from '../utils/uploader';
+import Uploader, { IResponse } from '../utils/uploader';
 import Poller, { FailFastError, IRun, ITest } from '../utils/poller';
 import { ciRepoMetadata } from '../utils/ci-env';
 import { publishCiSummary } from '../utils/ci-summary';
@@ -45,6 +45,7 @@ export default class RunProject {
 	private configFilePath: string | undefined = undefined;
 	private config: IConfig | undefined = undefined;
 	private projectId: number | undefined = undefined;
+	private project: IResponse | undefined = undefined;
 	private argv: Arguments;
 
 	constructor(argv: Arguments) {
@@ -121,11 +122,16 @@ export default class RunProject {
 
 	public onReady(): void {
 		if (this.config && this.config.run_settings.realTimeLogs) {
-			const realTime = io('https://hub.testingbot.com:3031', {
+			const server =
+				this.project?.update_server || 'https://hub.testingbot.com:3031';
+			// The API says which channel carries this project's output.
+			const room = this.project?.update_key || `cypress_${this.projectId}`;
+			const realTime = io(server, {
 				// WebSockets do not use the global agent that the proxy installs.
 				...(proxyAgent() && { agent: proxyAgent() as unknown as string }),
 			});
-			realTime.emit('join', `cypress_${this.projectId}`);
+			// On every connect: after a reconnect the server no longer knows us.
+			realTime.on('connect', () => realTime.emit('join', room));
 			realTime.on('cypress_data', this.realTimeMessage.bind(this));
 			realTime.on('cypress_error', this.realTimeError.bind(this));
 		}
@@ -309,6 +315,7 @@ export default class RunProject {
 			}
 			const response = await uploader.start(zipFile);
 			this.projectId = response.id;
+			this.project = response;
 			spinner.succeed('Cypress Project is now running on TestingBot');
 
 			const { runs } = await poller.check(response.id, spinner, {

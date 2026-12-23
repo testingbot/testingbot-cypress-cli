@@ -7,8 +7,11 @@ import { IConfig, ICapability } from './config';
 // Projects can be large and the connection slow.
 const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
-interface IResponse {
+export interface IResponse {
 	id: number;
+	/** Where to follow the live output, and the channel to join there. */
+	update_server?: string;
+	update_key?: string;
 }
 
 export default class Uploader {
