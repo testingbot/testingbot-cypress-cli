@@ -1,4 +1,5 @@
 import archiver, { ArchiverError } from 'archiver';
+import { randomBytes } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -15,8 +16,28 @@ export default class Archiver {
 	public async start(): Promise<string> {
 		return new Promise((resolve, reject) => {
 			try {
-				const tempZipFile = path.join(os.tmpdir(), 'upload.zip');
-				const output = fs.createWriteStream(tempZipFile);
+				// A name of its own per run: with a shared one, two runs on the same
+				// machine overwrite, upload or delete each other's project.
+				const tempZipFile = path.join(
+					os.tmpdir(),
+					`testingbot-cypress-${randomBytes(16).toString('hex')}.zip`,
+				);
+				// 'wx': never write to a file (or symlink) that is already there.
+				const output = fs.createWriteStream(tempZipFile, {
+					flags: 'wx',
+					mode: 0o600,
+				});
+				output.on('error', reject);
+				// The uploader deletes the archive; this covers runs that stop earlier.
+				output.on('open', () => {
+					process.once('exit', () => {
+						try {
+							fs.unlinkSync(tempZipFile);
+						} catch {
+							// already deleted
+						}
+					});
+				});
 				const archive = archiver('zip', {
 					zlib: { level: 9 },
 				});
