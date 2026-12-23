@@ -1,7 +1,12 @@
-import log from '../log';
+import log, { logToStderr } from '../log';
 import Archiver from '../utils/archiver';
 import Uploader from '../utils/uploader';
-import Poller, { IRun, ITest } from '../utils/poller';
+import Poller, { FailFastError, IRun, ITest } from '../utils/poller';
+import { ciRepoMetadata } from '../utils/ci-env';
+import { publishCiSummary } from '../utils/ci-summary';
+import GithubCheck from '../utils/github-check';
+import { proxyAgent } from '../utils/proxy';
+import { IResult, toRunResult, writeJson } from '../utils/result';
 import Config, { IConfig } from '../utils/config';
 import Tunnel from '../utils/tunnel';
 import ora from 'ora';
@@ -20,6 +25,11 @@ interface Arguments {
 	s?: string;
 	r?: string;
 	o?: string;
+	timeout?: number;
+	failFast?: boolean;
+	json?: boolean;
+	jsonFile?: string;
+	githubCheck?: boolean;
 }
 
 interface ISocketData {
@@ -45,6 +55,8 @@ export default class RunProject {
 	}
 
 	private shuttingDown = false;
+	private githubCheck: GithubCheck | undefined;
+	private readonly ci = ciRepoMetadata();
 
 	/**
 	 * Stops the remote job, closes the tunnel and exits. Runs on SIGINT/SIGTERM
@@ -64,6 +76,8 @@ export default class RunProject {
 		} catch (err) {
 			log.error(err);
 		}
+
+		await this.githubCheck?.finish();
 
 		if (this.tunnel && this.tunnel.isActive()) {
 			try {
@@ -107,7 +121,10 @@ export default class RunProject {
 
 	public onReady(): void {
 		if (this.config && this.config.run_settings.realTimeLogs) {
-			const realTime = io('https://hub.testingbot.com:3031');
+			const realTime = io('https://hub.testingbot.com:3031', {
+				// WebSockets do not use the global agent that the proxy installs.
+				...(proxyAgent() && { agent: proxyAgent() as unknown as string }),
+			});
 			realTime.emit('join', `cypress_${this.projectId}`);
 			realTime.on('cypress_data', this.realTimeMessage.bind(this));
 			realTime.on('cypress_error', this.realTimeError.bind(this));
@@ -181,50 +198,76 @@ export default class RunProject {
 		}
 	}
 
-	public async start(): Promise<void> {
-		let config: IConfig;
+	/** Reports the result everywhere it was asked for, and exits. */
+	private async finish(
+		result: Pick<IResult, 'outcome' | 'error'>,
+	): Promise<never> {
+		const buildId = this.poller?.buildId;
+		const document: IResult = {
+			outcome: result.outcome,
+			success: result.outcome === 'passed',
+			projectId: this.projectId,
+			url: buildId
+				? `https://testingbot.com/members/builds/${buildId}`
+				: undefined,
+			error: result.error,
+			ci: Object.keys(this.ci).length > 0 ? this.ci : undefined,
+			runs: (this.poller?.lastRuns || []).map(toRunResult),
+		};
+		let exitCode = document.success ? 0 : 1;
+
+		if (result.error) {
+			log.error(chalk.white.bgRed.bold(result.error));
+		}
+		await publishCiSummary(document, !!this.argv.json);
 		try {
-			config = await Config.getConfig(this.configFilePath || `testingbot.json`);
+			await writeJson(document, {
+				stdout: this.argv.json,
+				file: this.argv.jsonFile,
+			});
 		} catch (err: any) {
+			// A pipeline that reads the file must not continue without it.
 			log.error(
 				chalk.white.bgRed.bold(
-					`Configuration file problem: ${err.message} for Config File: ${
-						this.configFilePath || `testingbot.json`
-					}`,
+					`Could not write ${this.argv.jsonFile}: ${err.message}`,
 				),
 			);
-			process.exit(1);
+			exitCode = 1;
+		}
+		process.exit(exitCode);
+	}
+
+	public async start(): Promise<void> {
+		if (this.argv.json) {
+			logToStderr();
+		}
+
+		const configFile = this.configFilePath || `testingbot.json`;
+		let config: IConfig;
+		try {
+			config = await Config.getConfig(configFile);
+		} catch (err: any) {
+			return this.finish({
+				outcome: 'error',
+				error: `Configuration file problem: ${err.message} for Config File: ${configFile}`,
+			});
 		}
 
 		const configValidationErrors = Config.validate(config);
-
 		if (configValidationErrors.length > 0) {
-			log.error(
-				chalk.white.bgRed.bold(
-					`Configuration errors:\n${configValidationErrors.join('\n')}`,
-				),
-			);
-			process.exit(1);
+			return this.finish({
+				outcome: 'error',
+				error: `Configuration errors:\n${configValidationErrors.join('\n')}`,
+			});
 		}
 
 		this.config = config;
-
 		this.applyArgsToConfig();
 
-		this.archiver = new Archiver(
-			this.config,
-			this.configFilePath || 'testingbot.json',
-		);
+		this.archiver = new Archiver(this.config, configFile);
 		this.uploader = new Uploader(this.config);
 		this.poller = new Poller(this.config, this);
 		this.tunnel = new Tunnel(this.config);
-
-		let zipFile: string;
-
-		if (!this.archiver || !this.uploader) {
-			log.error(chalk.white.bgRed.bold(`Invalid state, please try again`));
-			process.exit(1);
-		}
 
 		// Before the tunnel starts, so Ctrl-C at any point closes it.
 		this.registerCloseHandlers();
@@ -233,76 +276,84 @@ export default class RunProject {
 			const tunnelSpinner = ora('Starting TestingBot Tunnel').start();
 			try {
 				await this.tunnel.start();
-				tunnelSpinner.clear();
 			} catch (err: any) {
-				log.error(chalk.white.bgRed.bold(err.message));
+				tunnelSpinner.fail('TestingBot Tunnel did not start');
 				await this.tunnel.stop();
-				process.exit(1);
+				return this.finish({ outcome: 'error', error: err.message });
 			}
 			tunnelSpinner.succeed('TestingBot Tunnel Ready');
 		}
 
-		const uploadSpinner = ora('Starting Cypress Project on TestingBot').start();
+		const result = await this.execute(config);
+
+		await this.githubCheck?.finish();
+		await this.tunnel.stop();
+		await this.saveReport(config);
+		return this.finish(result);
+	}
+
+	/** Uploads the project and waits for its runs. */
+	private async execute(
+		config: IConfig,
+	): Promise<Pick<IResult, 'outcome' | 'error'>> {
+		const archiver = this.archiver as Archiver;
+		const uploader = this.uploader as Uploader;
+		const poller = this.poller as Poller;
+		const spinner = ora('Starting Cypress Project on TestingBot').start();
+
 		try {
-			zipFile = await this.archiver.start();
-		} catch (err) {
-			log.error(chalk.white.bgRed.bold(err));
-			if (config.run_settings.start_tunnel) {
-				await this.tunnel.stop();
+			const zipFile = await archiver.start();
+			if (this.argv.githubCheck) {
+				this.githubCheck = new GithubCheck(config, this.ci);
+				await this.githubCheck.start();
 			}
-			process.exit(1);
-		}
-
-		let success = false;
-		let runs: IRun[] = [];
-
-		try {
-			const response = await this.uploader.start(zipFile);
+			const response = await uploader.start(zipFile);
 			this.projectId = response.id;
-			uploadSpinner.succeed('Cypress Project is now running on TestingBot');
+			spinner.succeed('Cypress Project is now running on TestingBot');
 
-			const poller = await this.poller.check(response.id, uploadSpinner);
-			runs = poller.runs;
-			const testCases = this.parseTestCases(poller.runs);
-			success = this.parseSuccess(poller.runs);
+			const { runs } = await poller.check(response.id, spinner, {
+				failFast: this.argv.failFast,
+				deadline: this.argv.timeout
+					? Date.now() + this.argv.timeout * 60 * 1000
+					: undefined,
+			});
 
-			if (process.env.TESTINGBOT_CI && testCases.length > 0) {
-				for (let i = 0; i < testCases.length; i++) {
-					const testCase = testCases[i];
-					console.log(`TestingBotSessionId=${testCase.sessionId}`);
+			if (process.env.TESTINGBOT_CI) {
+				for (const testCase of this.parseTestCases(runs)) {
+					log.info(`TestingBotSessionId=${testCase.sessionId}`);
 				}
 			}
+			return { outcome: this.parseSuccess(runs) ? 'passed' : 'failed' };
 		} catch (err: any) {
-			if (err) {
-				log.error(
-					chalk.white.bgRed.bold(err && err.message ? err.message : err),
-				);
+			if (!this.projectId) {
+				spinner.fail('Cypress Project did not start on TestingBot');
 			}
 			// Release whatever is still queued or running remotely for this project.
 			await this.stopJob().catch(() => false);
-		} finally {
-			if (config.run_settings.start_tunnel) {
-				await this.tunnel.stop();
-			}
-			if (this.argv.r && this.projectId) {
-				try {
-					const reporter = new Reporter(
-						this.config,
-						this.projectId,
-						this.argv.o,
-					);
-					await reporter.format(this.argv.r as IFormatType, runs);
-				} catch (err: any) {
-					// The tests decide the exit code, not the report.
-					log.error(
-						chalk.white.bgRed.bold(
-							`Could not save the ${this.argv.r} report: ${err.message}`,
-						),
-					);
-				}
-			}
+			return {
+				outcome: err instanceof FailFastError ? 'failed' : 'error',
+				error: (err && err.message) || String(err),
+			};
+		}
+	}
 
-			process.exit(success === true ? 0 : 1);
+	private async saveReport(config: IConfig): Promise<void> {
+		if (!this.argv.r || !this.projectId) {
+			return;
+		}
+		try {
+			const reporter = new Reporter(config, this.projectId, this.argv.o);
+			await reporter.format(
+				this.argv.r as IFormatType,
+				this.poller?.lastRuns || [],
+			);
+		} catch (err: any) {
+			// The tests decide the exit code, not the report.
+			log.error(
+				chalk.white.bgRed.bold(
+					`Could not save the ${this.argv.r} report: ${err.message}`,
+				),
+			);
 		}
 	}
 }
